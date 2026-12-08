@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Görüntülü Konuş</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: #fff; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  #lobby { padding: 24px; max-width: 420px; margin: 0 auto; text-align: center; }
+  h1 { font-size: 22px; margin: 24px 0 8px; }
+  p { color: #aaa; font-size: 14px; }
+  input { width: 100%; padding: 14px; font-size: 18px; border-radius: 10px; border: 1px solid #444; background: #222; color: #fff; text-align: center; margin: 12px 0; }
+  button { padding: 14px 24px; font-size: 17px; border: 0; border-radius: 10px; background: #2e8b57; color: #fff; }
+  button.red { background: #c0392b; }
+  #status { margin-top: 14px; min-height: 20px; color: #f1c40f; font-size: 14px; }
+  #call { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #000; }
+  #remote { width: 100%; height: 100%; object-fit: cover; background: #000; }
+  #local { position: absolute; right: 12px; top: 12px; width: 28%; max-width: 130px; border-radius: 10px; border: 2px solid #fff; background: #222; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 24px; text-align: center; }
+  #bar button { margin: 0 6px; }
+  #tap { display: none; position: absolute; top: 45%; left: 50%; margin-left: -90px; width: 180px; }
+</style>
+</head>
+<body>
+<div id="lobby">
+  <h1>Görüntülü Konuş</h1>
+  <p>İkiniz de aynı oda kodunu yazıp "Bağlan"a basın.</p>
+  <input id="code" type="text" placeholder="Oda kodu (örn. elma42)" autocapitalize="off" autocorrect="off">
+  <button id="join">Bağlan</button>
+  <div id="status"></div>
+</div>
+
+<div id="call">
+  <video id="remote" autoplay playsinline></video>
+  <video id="local" autoplay playsinline muted></video>
+  <button id="tap">Görüntüyü başlat</button>
+  <div id="bar">
+    <button id="flip">Kamera çevir</button>
+    <button id="mute">Sesi kapat</button>
+    <button id="hang" class="red">Kapat</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.4.7/dist/peerjs.min.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var peer = null, currentCall = null, localStream = null;
+  var facing = 'user', muted = false;
+
+  function setStatus(t) { $('status').textContent = t; }
+
+  function getMedia(cb, errCb, videoOnly) {
+    var md = navigator.mediaDevices;
+    if (!md || !md.getUserMedia) { errCb(new Error('Tarayıcı kamerayı desteklemiyor (HTTPS gerekli).')); return; }
+    md.getUserMedia({ video: { facingMode: facing }, audio: !videoOnly }).then(cb, errCb);
+  }
+
+  function showCall() {
+    $('lobby').style.display = 'none';
+    $('call').style.display = 'block';
+  }
+
+  function endAll() {
+    try { if (currentCall) currentCall.close(); } catch (e) {}
+    try { if (peer) peer.destroy(); } catch (e) {}
+    if (localStream) {
+      var t = localStream.getTracks();
+      for (var i = 0; i < t.length; i++) t[i].stop();
+    }
+    peer = null; currentCall = null; localStream = null;
+    $('remote').srcObject = null;
+    $('local').srcObject = null;
+    $('call').style.display = 'none';
+    $('lobby').style.display = 'block';
+    $('tap').style.display = 'none';
+    setStatus('');
+  }
+
+  function handleCall(call) {
+    currentCall = call;
+    call.on('stream', function (remoteStream) {
+      showCall();
+      var v = $('remote');
+      v.srcObject = remoteStream;
+      var p = v.play();
+      if (p && p.catch) {
+        p.catch(function () { $('tap').style.display = 'block'; });
+      }
+    });
+    call.on('close', endAll);
+    call.on('error', endAll);
+  }
+
+  var ICE = { iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+  ] };
+
+  function start(code) {
+    var base = 'vc-' + code + '-';
+    setStatus('Kamera açılıyor...');
+    getMedia(function (stream) {
+      localStream = stream;
+      $('local').srcObject = stream;
+      register(base, 1);
+    }, function (e) {
+      setStatus('Kamera/mikrofon izni alınamadı: ' + e.message);
+    });
+  }
+
+  function register(base, n) {
+    setStatus('Bağlanılıyor...');
+    peer = new Peer(base + n, { config: ICE });
+
+    peer.on('open', function () {
+      if (n === 1) {
+        setStatus('Arkadaşın bekleniyor... (oda: ' + base.slice(3, -1) + ')');
+      } else {
+        setStatus('Aranıyor...');
+        var call = peer.call(base + '1', localStream);
+        handleCall(call);
+      }
+    });
+
+    peer.on('call', function (call) {
+      call.answer(localStream);
+      handleCall(call);
+    });
+
+    peer.on('error', function (err) {
+      if (err.type === 'unavailable-id' && n === 1) {
+        try { peer.destroy(); } catch (e) {}
+        register(base, 2);
+      } else if (err.type === 'peer-unavailable') {
+        setStatus('Karşı taraf bulunamadı. Diğer kişi önce bağlansın, sonra tekrar dene.');
+        endAllKeepStatus();
+      } else {
+        setStatus('Hata: ' + err.type);
+      }
+    });
+  }
+
+  function endAllKeepStatus() {
+    var s = $('status').textContent;
+    endAll();
+    setStatus(s);
+  }
+
+  $('join').onclick = function () {
+    var code = $('code').value.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    if (code.length < 3) { setStatus('En az 3 harf/rakamlık bir kod yaz.'); return; }
+    start(code);
+  };
+
+  $('hang').onclick = endAll;
+
+  $('tap').onclick = function () {
+    $('remote').play();
+    $('tap').style.display = 'none';
+  };
+
+  $('mute').onclick = function () {
+    muted = !muted;
+    if (localStream) {
+      var a = localStream.getAudioTracks();
+      for (var i = 0; i < a.length; i++) a[i].enabled = !muted;
+    }
+    $('mute').textContent = muted ? 'Sesi aç' : 'Sesi kapat';
+  };
+
+  var flipping = false;
+  $('flip').onclick = function () {
+    if (flipping || !localStream) return;
+    flipping = true;
+    var oldFacing = facing;
+    var newFacing = (facing === 'user') ? 'environment' : 'user';
+
+    // Eski kamerayı önce kapat (Android aynı anda iki kamera açmaz)
+    var old = localStream.getVideoTracks()[0];
+    if (old) { localStream.removeTrack(old); old.stop(); }
+
+    facing = newFacing;
+    // Sadece video iste: mikrofona hiç dokunma
+    getMedia(function (stream) {
+      var newTrack = stream.getVideoTracks()[0];
+      if (currentCall && currentCall.peerConnection) {
+        var senders = currentCall.peerConnection.getSenders();
+        for (var i = 0; i < senders.length; i++) {
+          if (senders[i].track && senders[i].track.kind === 'video') senders[i].replaceTrack(newTrack);
+        }
+      }
+      localStream.addTrack(newTrack);
+      $('local').srcObject = null;
+      $('local').srcObject = localStream;
+      flipping = false;
+    }, function () {
+      // Olmadıysa eski kameraya geri dön
+      facing = oldFacing;
+      getMedia(function (stream) {
+        var t = stream.getVideoTracks()[0];
+        if (currentCall && currentCall.peerConnection) {
+          var s = currentCall.peerConnection.getSenders();
+          for (var j = 0; j < s.length; j++) {
+            if (s[j].track && s[j].track.kind === 'video') s[j].replaceTrack(t);
+          }
+        }
+        localStream.addTrack(t);
+        $('local').srcObject = null;
+        $('local').srcObject = localStream;
+        flipping = false;
+      }, function () { flipping = false; }, true);
+    }, true);
+  };
+})();
+</script>
+</body>
+</html>
